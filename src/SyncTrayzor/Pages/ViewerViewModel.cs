@@ -218,7 +218,6 @@ namespace SyncTrayzor.Pages
             // and everything's happy.
             // However, this means that the DP value isn't updated... Which means we can't use the DP at all. We have to call SetZoomLevel
             // *everywhere*, and that means keeping a local field zoomLevel to track the current zoom level. Such is life
-
             webBrowser.FrameLoadStart += (o, e) => webBrowser.SetZoomLevel(zoomLevel);
             webBrowser.FrameLoadEnd += (o, e) =>
             {
@@ -226,49 +225,105 @@ namespace SyncTrayzor.Pages
                 {
                     // I tried to do this using Syncthing's events, but it's very painful - the DOM is updated some time
                     // after the event is fired. It's a lot easier to just watch for changes on the DOM.
-                    var addOpenFolderButton =
-                        @"var syncTrayzorAddOpenFolderButton = function(elem) {" +
-                        @"    var $buttonContainer = elem.find('.panel-footer .pull-right');" +
-                        @"    $buttonContainer.find('.panel-footer .synctrayzor-add-folder-button').remove();" +
-                        @"    $buttonContainer.prepend(" +
-                        @"      '<button class=""btn btn-sm btn-default synctrayzor-add-folder-button"" onclick=""callbackObject.openFolder(angular.element(this).scope().folder.id)"">" +
-                        @"          <span class=""fa fa-folder-open""></span>" +
-                        @"          <span style=""margin-left: 3px"">" + Resources.ViewerView_OpenFolder + @"</span>" +
-                        @"      </button>');" +
-                        @"};" +
-                        @"new MutationObserver(function(mutations, observer) {" +
-                        @"  for (var i = 0; i < mutations.length; i++) {" +
-                        @"    for (var j = 0; j < mutations[i].addedNodes.length; j++) {" +
-                        @"      syncTrayzorAddOpenFolderButton($(mutations[i].addedNodes[j]));" +
-                        @"    }" +
-                        @"  }" +
-                        @"}).observe(document.getElementById('folders'), {" +
-                        @"  childList: true" +
-                        @"});" +
-                        @"syncTrayzorAddOpenFolderButton($('#folders'));" +
-                        @"";
-                    webBrowser.ExecuteScriptAsync(addOpenFolderButton);
 
-                    var addFolderBrowse =
-                        @"$('#folderPath').wrap($('<div/>').css('display', 'flex'));" +
-                        @"$('#folderPath').after(" +
-                        @"  $('<button>').attr('id', 'folderPathBrowseButton')" +
-                        @"               .addClass('btn btn-sm btn-default')" +
-                        @"               .html('" + Resources.ViewerView_BrowseToFolder + @"')" +
-                        @"               .css({'flex-grow': 1, 'margin': '0 0 0 5px'})" +
-                        @"               .on('click', function() { callbackObject.browseFolderPath() })" +
-                        @");" +
-                        @"$('#folderPath').removeAttr('list');" +
-                        @"$('#directory-list').remove();" +
-                        @"$('#editFolder').on('shown.bs.modal', function() {" +
-                        @"  if ($('#folderPath').is('[readonly]')) {" +
-                        @"      $('#folderPathBrowseButton').attr('disabled', 'disabled');" +
-                        @"  }" +
-                        @"  else {" +
-                        @"      $('#folderPathBrowseButton').removeAttr('disabled');" +
-                        @"  }" +
-                        @"});";
-                    webBrowser.ExecuteScriptAsync(addFolderBrowse);
+                    var mutationObserverScript = $$"""
+                        const addOpenFolderSelector = '#folders-0 .panel-footer .pull-right';
+                        const addOpenFolderCallback = (node) => {
+                            // remove any existing buttons, in case this is called multiple times
+                            node.querySelectorAll('.synctrayzor-add-folder-button').forEach(n => n.remove());
+                            
+                            // create the button and add it to the node
+                            const button = document.createElement('button');
+                            button.className = 'btn btn-sm btn-default synctrayzor-add-folder-button';
+                            button.textContent = '{{Resources.ViewerView_OpenFolder}}';
+                            button.addEventListener('click', function() {
+                                callbackObject.openFolder(angular.element(this).scope().folder.id);
+                            });
+                            
+                            const buttonIcon = document.createElement('span');
+                            buttonIcon.className = 'fa fa-folder-open';
+                            buttonIcon.style.marginRight = '3px';
+                            button.prepend(buttonIcon);
+
+                            node.prepend(button);
+                        };
+
+                        const addFolderBrowseSelector = '#folderPath:not(.synctrayzor-add-folder-browse-button)';
+                        const addFolderBrowseCallback = (node) => {
+                            // this function is only expected to be called once
+
+                            // mark the node so we don't add the button multiple times
+                            node.classList.add('synctrayzor-add-folder-browse-button');
+                            
+                            node.removeAttribute('list');
+
+                            // create a wrapper div to hold the input and button
+                            const wrapper = document.createElement('div');
+                            wrapper.style.display = 'flex';
+                            node.replaceWith(wrapper);
+                            
+                            // create the button and add it to the wrapper
+                            const button = document.createElement('button');
+                            button.id = 'folderPathBrowseButton';
+                            button.className = 'btn btn-sm btn-default';
+                            button.textContent = '{{Resources.ViewerView_BrowseToFolder}}';
+                            button.style.flexGrow = '1';
+                            button.style.marginLeft = '5px';
+                            button.addEventListener('click', function() {
+                                callbackObject.browseFolderPath();
+                            });
+
+                            // add an observer for readonly attribute changes on the folder path input
+                            const readOnlyObserver = new MutationObserver(() => {
+                                if (node.readOnly) {
+                                    button.setAttribute('disabled', 'disabled');
+                                } else {
+                                    button.removeAttribute('disabled');
+                                }
+                            });
+                            readOnlyObserver.observe(node, {
+                                attributes: true,
+                                attributeFilter: ['readonly']
+                            });
+
+                            // add the input and button to the wrapper
+                            wrapper.append(node);
+                            wrapper.append(button);
+
+                            // remove the datalist
+                            document.querySelectorAll('#directory-list').forEach(n => n.remove());
+
+                        };
+
+                        const nodeObserver = new MutationObserver(mutations => {
+                           for (const mutation of mutations) {
+                               for (const node of mutation.addedNodes) {
+                                   if (node.nodeType !== Node.ELEMENT_NODE) {
+                                       continue;
+                                   }
+
+                                   // add the open folder button if applicable
+                                   if (node.matches(addOpenFolderSelector)) {
+                                       addOpenFolderCallback(node);
+                                   }
+                                   node.querySelectorAll(addOpenFolderSelector).forEach(addOpenFolderCallback);
+
+                                   // add the folder browse button if applicable
+                                   if (node.matches(addFolderBrowseSelector)) {
+                                       addFolderBrowseCallback(node);
+                                   }
+                                   node.querySelectorAll(addFolderBrowseSelector).forEach(addFolderBrowseCallback);
+                               }
+                           }
+                        });
+                        nodeObserver.observe(document.body, {
+                            childList: true,
+                            subtree: true
+                        });
+                    """;
+
+                    webBrowser.ExecuteScriptAsyncWhenPageLoaded( mutationObserverScript );
+
                 }
             };
 
